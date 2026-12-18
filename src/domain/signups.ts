@@ -9,7 +9,11 @@ export type RosterErrorCode =
   | "SHIFT_OVERLAP"
   | "SIGNUP_NOT_FOUND"
   | "ALREADY_CANCELLED"
-  | "CANNOT_CANCEL_ATTENDED";
+  | "CANNOT_CANCEL_ATTENDED"
+  | "EVENT_NOT_FOUND"
+  | "DUPLICATE_SLUG"
+  | "CAPACITY_TOO_LOW"
+  | "SHIFT_HAS_SIGNUPS";
 
 export class RosterError extends Error {
   readonly code: RosterErrorCode;
@@ -131,7 +135,7 @@ interface ActiveShiftWindow {
   end_at: string;
 }
 
-function findOverlappingConfirmedShift(
+export function findOverlappingConfirmedShift(
   db: Database,
   volunteerId: number,
   targetStartAt: string,
@@ -162,6 +166,89 @@ function findOverlappingConfirmedShift(
     }
   }
   return null;
+}
+
+export interface WaitlistPromotionResult {
+  promoted: PromotedSignup[];
+  skippedConflictCount: number;
+}
+
+export function promoteWaitlistForShift(
+  db: Database,
+  shiftId: number,
+  startAt: string,
+  endAt: string,
+  capacity: number,
+  now: string,
+): WaitlistPromotionResult {
+  const confirmedRow = db
+    .query<{ cnt: number }, [number]>(
+      `SELECT COUNT(*) AS cnt
+       FROM signups
+       WHERE shift_id = ? AND status IN ('confirmed', 'checked_in')`,
+    )
+    .get(shiftId);
+  let currentConfirmed = confirmedRow?.cnt ?? 0;
+
+  const promoted: PromotedSignup[] = [];
+  let skippedConflictCount = 0;
+
+  if (currentConfirmed >= capacity) {
+    return { promoted, skippedConflictCount };
+  }
+
+  const candidates = db
+    .query<
+      {
+        signup_id: number;
+        volunteer_id: number;
+        full_name: string;
+        email: string;
+      },
+      [number]
+    >(
+      `SELECT
+         sg.id AS signup_id,
+         v.id AS volunteer_id,
+         v.full_name,
+         v.email
+       FROM signups sg
+       JOIN volunteers v ON v.id = sg.volunteer_id
+       WHERE sg.shift_id = ? AND sg.status = 'waitlisted'
+       ORDER BY sg.created_at ASC, sg.id ASC`,
+    )
+    .all(shiftId);
+
+  for (const candidate of candidates) {
+    if (currentConfirmed >= capacity) {
+      break;
+    }
+    const conflict = findOverlappingConfirmedShift(
+      db,
+      candidate.volunteer_id,
+      startAt,
+      endAt,
+      shiftId,
+    );
+    if (conflict) {
+      skippedConflictCount += 1;
+      continue;
+    }
+
+    db.query("UPDATE signups SET status = 'confirmed', updated_at = ? WHERE id = ?").run(
+      now,
+      candidate.signup_id,
+    );
+    currentConfirmed += 1;
+    promoted.push({
+      signupId: candidate.signup_id,
+      volunteerId: candidate.volunteer_id,
+      volunteerName: candidate.full_name,
+      volunteerEmail: candidate.email,
+    });
+  }
+
+  return { promoted, skippedConflictCount };
 }
 
 function computeWaitlistPosition(db: Database, shiftId: number, signupId: number): number {
@@ -398,64 +485,16 @@ export function cancelSignup(db: Database, input: CancelSignupInput): CancelSign
     let skippedConflictCount = 0;
 
     if (previousStatus === "confirmed") {
-      const confirmedRow = db
-        .query<{ cnt: number }, [number]>(
-          `SELECT COUNT(*) AS cnt
-           FROM signups
-           WHERE shift_id = ? AND status IN ('confirmed', 'checked_in')`,
-        )
-        .get(row.shift_id);
-      const currentConfirmed = confirmedRow?.cnt ?? 0;
-
-      if (currentConfirmed < row.capacity) {
-        const candidates = db
-          .query<
-            {
-              signup_id: number;
-              volunteer_id: number;
-              full_name: string;
-              email: string;
-            },
-            [number]
-          >(
-            `SELECT
-               sg.id AS signup_id,
-               v.id AS volunteer_id,
-               v.full_name,
-               v.email
-             FROM signups sg
-             JOIN volunteers v ON v.id = sg.volunteer_id
-             WHERE sg.shift_id = ? AND sg.status = 'waitlisted'
-             ORDER BY sg.created_at ASC, sg.id ASC`,
-          )
-          .all(row.shift_id);
-
-        for (const candidate of candidates) {
-          const conflict = findOverlappingConfirmedShift(
-            db,
-            candidate.volunteer_id,
-            row.start_at,
-            row.end_at,
-            row.shift_id,
-          );
-          if (conflict) {
-            skippedConflictCount += 1;
-            continue;
-          }
-
-          db.query("UPDATE signups SET status = 'confirmed', updated_at = ? WHERE id = ?").run(
-            now,
-            candidate.signup_id,
-          );
-          promoted = {
-            signupId: candidate.signup_id,
-            volunteerId: candidate.volunteer_id,
-            volunteerName: candidate.full_name,
-            volunteerEmail: candidate.email,
-          };
-          break;
-        }
-      }
+      const promoResult = promoteWaitlistForShift(
+        db,
+        row.shift_id,
+        row.start_at,
+        row.end_at,
+        row.capacity,
+        now,
+      );
+      promoted = promoResult.promoted[0] ?? null;
+      skippedConflictCount = promoResult.skippedConflictCount;
     }
 
     return {

@@ -1,14 +1,16 @@
 import { createApp } from "./app.tsx";
+import { hashCoordinatorPassword } from "./auth/coordinator.ts";
 import { openDatabase } from "./db/schema.ts";
 import { seedDatabase } from "./db/seed.ts";
 
 export interface CliOptions {
-  command: "serve" | "healthcheck";
+  command: "serve" | "healthcheck" | "hash-password";
   dbPath: string;
   host: string;
   port: number;
   seed: boolean;
   healthUrl: string;
+  passwordArg?: string;
 }
 
 export function parseArgs(
@@ -16,9 +18,15 @@ export function parseArgs(
   env: Record<string, string | undefined> = process.env,
 ): CliOptions {
   const args = [...argv];
-  let command: "serve" | "healthcheck" = "serve";
+  let command: CliOptions["command"] = "serve";
+  let passwordArg: string | undefined;
+
   if (args[0] === "healthcheck") {
     command = "healthcheck";
+    args.shift();
+  } else if (args[0] === "hash-password") {
+    command = "hash-password";
+    passwordArg = args[1];
     args.shift();
   }
 
@@ -53,7 +61,7 @@ export function parseArgs(
     healthUrl = `http://${host}:${port}/healthz`;
   }
 
-  return { command, dbPath, host, port, seed, healthUrl };
+  return { command, dbPath, host, port, seed, healthUrl, passwordArg };
 }
 
 async function runHealthcheck(url: string): Promise<number> {
@@ -80,6 +88,15 @@ if (import.meta.main) {
   if (opts.command === "healthcheck") {
     const code = await runHealthcheck(opts.healthUrl);
     process.exit(code);
+  }
+  if (opts.command === "hash-password") {
+    const plain = opts.passwordArg ?? process.env.RELAWAN_ADMIN_PASSWORD ?? "";
+    if (!plain) {
+      console.error("Usage: bun src/cli.ts hash-password <password>");
+      process.exit(1);
+    }
+    console.log(hashCoordinatorPassword(plain));
+    process.exit(0);
   }
 
   const db = openDatabase(opts.dbPath);
