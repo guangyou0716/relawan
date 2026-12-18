@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Biome, TypeScript, Tests & Smoke (Bun 1.4)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4"
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+      - run: bun run typecheck
+      - run: bun test
+      - name: Server smoke test
+        run: |
+          bun src/cli.ts --seed --db /tmp/relawan-smoke.db --port 3199 &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 30); do
+            if bun src/cli.ts healthcheck --url http://127.0.0.1:3199/healthz; then
+              break
+            fi
+            sleep 0.2
+          done
+          bun src/cli.ts healthcheck --url http://127.0.0.1:3199/healthz
+          curl -fsS http://127.0.0.1:3199/ | grep -q "Open Volunteer Shifts"
+          curl -fsS http://127.0.0.1:3199/events/pantai-bersih-penang | grep -q "Shift Schedule (3)"
