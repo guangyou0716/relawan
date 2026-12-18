@@ -13,7 +13,8 @@ export type RosterErrorCode =
   | "EVENT_NOT_FOUND"
   | "DUPLICATE_SLUG"
   | "CAPACITY_TOO_LOW"
-  | "SHIFT_HAS_SIGNUPS";
+  | "SHIFT_HAS_SIGNUPS"
+  | "INVALID_ATTENDANCE_TRANSITION";
 
 export class RosterError extends Error {
   readonly code: RosterErrorCode;

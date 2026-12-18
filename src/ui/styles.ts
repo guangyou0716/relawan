@@ -824,4 +824,105 @@ main {
     grid-template-columns: 1fr;
   }
 }
+
+.badge-checked {
+  background: #0d5c55;
+  color: #ffffff;
+}
+
+.kpi-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.checkin-roster {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.checkin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+  padding: 0.85rem 1rem;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.checkin-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.checkin-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.hours-filter-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto;
+  gap: 0.75rem;
+  align-items: end;
+}
+
+.hours-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.hours-card {
+  margin-bottom: 0;
+}
+
+.hours-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.hours-entry-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.7rem 0.9rem;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.hours-entry-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-weight: 700;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.hours-entry-link:hover,
+.hours-entry-link:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+@media (max-width: 820px) {
+  .kpi-grid-3 {
+    grid-template-columns: 1fr;
+  }
+
+  .hours-filter-form {
+    grid-template-columns: 1fr;
+  }
+}
 `;

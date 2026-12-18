@@ -343,6 +343,7 @@ interface MyShiftsPageProps {
   searched: boolean;
   volunteer: VolunteerProfile | null;
   signups: VolunteerSignupView[];
+  verifiedHours?: { verifiedHours: number; checkedInCount: number };
   flash?: FlashBanner;
 }
 
@@ -351,6 +352,7 @@ export function MyShiftsPage({
   searched,
   volunteer,
   signups,
+  verifiedHours,
   flash,
 }: MyShiftsPageProps) {
   return (
@@ -402,10 +404,18 @@ export function MyShiftsPage({
       {volunteer ? (
         <section aria-label="Volunteer signups">
           <div class="my-shifts-header">
-            <h2>
-              {volunteer.fullName} ({volunteer.email})
-            </h2>
-            {volunteer.skills ? <span class="shift-time">Skills: {volunteer.skills}</span> : null}
+            <div>
+              <h2>
+                {volunteer.fullName} ({volunteer.email})
+              </h2>
+              {volunteer.skills ? <span class="shift-time">Skills: {volunteer.skills}</span> : null}
+            </div>
+            {verifiedHours && verifiedHours.checkedInCount > 0 ? (
+              <span class="badge badge-checked">
+                Verified hours: {verifiedHours.verifiedHours}h ({verifiedHours.checkedInCount}{" "}
+                checked-in shift{verifiedHours.checkedInCount === 1 ? "" : "s"})
+              </span>
+            ) : null}
           </div>
 
           {signups.length === 0 ? (
