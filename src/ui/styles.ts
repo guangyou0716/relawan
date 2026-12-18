@@ -325,6 +325,9 @@ main {
 }
 
 .event-title a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
   color: var(--ink);
   text-decoration: none;
 }
@@ -529,6 +532,194 @@ main {
   }
 
   .detail-shift-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.nav-link[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.field input[type="text"],
+.field input[type="email"] {
+  width: 100%;
+  min-height: 44px;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 0.95rem;
+}
+
+.banner {
+  border-radius: var(--radius);
+  padding: 0.9rem 1.1rem;
+  margin-bottom: 1.25rem;
+  border: 1px solid var(--border);
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.banner-success {
+  background: var(--open-bg);
+  color: var(--open-ink);
+  border-color: #b7e4c7;
+}
+
+.banner-info {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-color: #f6d57a;
+}
+
+.banner-error {
+  background: var(--full-bg);
+  color: var(--full-ink);
+  border-color: #f5b5b5;
+}
+
+.signup-details {
+  margin-top: 0.5rem;
+  border-top: 1px solid var(--border);
+  padding-top: 0.65rem;
+}
+
+.signup-details summary {
+  list-style: none;
+}
+
+.signup-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.signup-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  margin-top: 0.75rem;
+  padding: 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.form-error {
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  border-radius: 8px;
+  background: var(--full-bg);
+  color: var(--full-ink);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.btn-danger {
+  background: #991b1b;
+  color: #ffffff;
+}
+
+.btn-danger:hover {
+  background: #7f1d1d;
+}
+
+.badge-muted {
+  background: #e5eaea;
+  color: #364545;
+}
+
+.lookup-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.75rem;
+  align-items: end;
+}
+
+.lookup-hint {
+  margin: 0.6rem 0 0;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+.lookup-hint code {
+  background: var(--surface-alt);
+  padding: 0.12rem 0.38rem;
+  border-radius: 4px;
+  font-size: 0.86rem;
+  color: var(--ink);
+}
+
+.my-shifts-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.85rem;
+}
+
+.my-shifts-header h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+.my-shifts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.my-shift-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem 1.15rem;
+  box-shadow: var(--shadow);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.my-shift-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.my-shift-top {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.my-shift-event {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-weight: 700;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.my-shift-event:hover,
+.my-shift-event:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.my-shift-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+@media (max-width: 640px) {
+  .lookup-form {
     grid-template-columns: 1fr;
   }
 }

@@ -120,3 +120,117 @@ describe("CLI argument parsing", () => {
     expect(opts.healthUrl).toBe("http://127.0.0.1:9999/healthz");
   });
 });
+
+describe("volunteer signup and cancel HTTP flows", () => {
+  test("POST /shifts/:id/signup confirms open shift, waitlists full shift, and rejects cross-origin", async () => {
+    const db = openDatabase(":memory:");
+    seedDatabase(db);
+    const app = createApp(db);
+
+    // Find an open shift
+    const openShift = db
+      .query<{ id: number; slug: string }, []>(
+        `SELECT s.id, e.slug
+         FROM shifts s
+         JOIN events e ON e.id = s.event_id
+         WHERE (SELECT COUNT(*) FROM signups sg WHERE sg.shift_id = s.id AND sg.status IN ('confirmed','checked_in')) < s.capacity
+         LIMIT 1`,
+      )
+      .get();
+    expect(openShift).not.toBeNull();
+    if (!openShift) return;
+
+    // Cross-origin POST is rejected with 403
+    const crossOrigin = await app.request(`http://localhost/shifts/${openShift.id}/signup`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Origin: "https://evil.example",
+      },
+      body: new URLSearchParams({ full_name: "Test User", email: "test@example.test" }).toString(),
+    });
+    expect(crossOrigin.status).toBe(403);
+
+    // Valid same-origin POST confirms and redirects (303 PRG)
+    const res = await app.request(`http://localhost/shifts/${openShift.id}/signup`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Origin: "http://localhost",
+      },
+      body: new URLSearchParams({
+        full_name: "Zainab Musa",
+        email: "zainab.musa@example.test",
+        skills: "First Aid",
+      }).toString(),
+    });
+    expect(res.status).toBe(303);
+    const location = res.headers.get("location") ?? "";
+    expect(location).toBe(`/events/${openShift.slug}?msg=confirmed`);
+
+    // Follow redirect shows confirmation banner
+    const detail = await app.request(location);
+    expect(detail.status).toBe(200);
+    const detailHtml = await detail.text();
+    expect(detailHtml).toContain("Sign-up confirmed!");
+
+    // Duplicate signup returns 409 with error banner and preserves input
+    const dup = await app.request(`/shifts/${openShift.id}/signup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        full_name: "Zainab Musa",
+        email: "zainab.musa@example.test",
+      }).toString(),
+    });
+    expect(dup.status).toBe(409);
+    expect(await dup.text()).toContain("already have an active");
+
+    // Look up on /my-shifts with Cache-Control: no-store
+    const myRes = await app.request("/my-shifts?email=zainab.musa@example.test");
+    expect(myRes.status).toBe(200);
+    expect(myRes.headers.get("cache-control")).toBe("no-store");
+    const myHtml = await myRes.text();
+    expect(myHtml).toContain("Zainab Musa");
+    expect(myHtml).toContain("Cancel signup");
+
+    // Cancel via POST /signups/:id/cancel
+    const sgRow = db
+      .query<{ id: number }, []>(
+        "SELECT sg.id FROM signups sg JOIN volunteers v ON v.id = sg.volunteer_id WHERE v.email = 'zainab.musa@example.test' AND sg.status = 'confirmed'",
+      )
+      .get();
+    expect(sgRow).not.toBeNull();
+    if (!sgRow) return;
+
+    const cancelRes = await app.request(`/signups/${sgRow.id}/cancel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ email: "zainab.musa@example.test" }).toString(),
+    });
+    expect(cancelRes.status).toBe(303);
+    expect(cancelRes.headers.get("location")).toContain("msg=cancelled");
+
+    db.close();
+  });
+
+  test("GET /my-shifts handles empty, unknown, and invalid emails cleanly", async () => {
+    const db = openDatabase(":memory:");
+    seedDatabase(db);
+    const app = createApp(db);
+
+    const empty = await app.request("/my-shifts");
+    expect(empty.status).toBe(200);
+    expect(empty.headers.get("cache-control")).toBe("no-store");
+
+    const unknown = await app.request("/my-shifts?email=nobody@example.test");
+    expect(unknown.status).toBe(200);
+    expect(await unknown.text()).toContain("No sign-ups found");
+
+    const invalid = await app.request("/my-shifts?email=not-an-email");
+    expect(invalid.status).toBe(400);
+    expect(await invalid.text()).toContain("valid email address");
+
+    db.close();
+  });
+});
