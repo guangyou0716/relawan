@@ -25,6 +25,14 @@ import {
   updateShift,
 } from "./domain/admin.ts";
 import {
+  getEventCheckInDesk,
+  getEventIdForSignup,
+  getVerifiedHoursLog,
+  getVolunteerVerifiedHours,
+  parseAttendanceStatus,
+  recordAttendance,
+} from "./domain/attendance.ts";
+import {
   getBoardSummary,
   getEventDetail,
   listDistinctRoles,
@@ -37,9 +45,11 @@ import {
   signUpForShift,
 } from "./domain/signups.ts";
 import {
+  CoordinatorCheckInPage,
   CoordinatorDashboardPage,
   CoordinatorEditShiftPage,
   CoordinatorEventManagePage,
+  CoordinatorHoursLogPage,
   CoordinatorLoginPage,
   CoordinatorNewEventPage,
   type EventFormValues,
@@ -283,12 +293,16 @@ export function createApp(db: Database, options: AppOptions = {}): Hono {
 
     try {
       const result = listVolunteerSignups(db, rawEmail);
+      const verifiedHours = result.volunteer
+        ? getVolunteerVerifiedHours(db, result.volunteer.id)
+        : undefined;
       return c.html(
         <MyShiftsPage
           queryEmail={rawEmail}
           searched={true}
           volunteer={result.volunteer}
           signups={result.signups}
+          verifiedHours={verifiedHours}
           flash={flash}
         />,
       );
@@ -344,12 +358,14 @@ export function createApp(db: Database, options: AppOptions = {}): Hono {
             // Invalid email already reported via err.message
           }
         }
+        const verifiedHours = volunteer ? getVolunteerVerifiedHours(db, volunteer.id) : undefined;
         return c.html(
           <MyShiftsPage
             queryEmail={rawEmail}
             searched={searched}
             volunteer={volunteer}
             signups={signups}
+            verifiedHours={verifiedHours}
             flash={{ kind: "error", message: err.message }}
           />,
           err.httpStatus,
@@ -711,6 +727,86 @@ export function createApp(db: Database, options: AppOptions = {}): Hono {
       }
       throw err;
     }
+  });
+
+  // --- Coordinator Attendance Check-In Desk & Verified Hours Log ---
+
+  app.get("/coordinator/events/:id/checkin", (c) => {
+    const sessionOrRes = requireCoordinator(c);
+    if (sessionOrRes instanceof Response) {
+      return sessionOrRes;
+    }
+    const eventId = Number(c.req.param("id"));
+    const event = getEventCheckInDesk(db, eventId);
+    if (!event) {
+      return c.html(<NotFoundPage />, 404);
+    }
+
+    const msg = c.req.query("msg");
+    let flash: FlashBanner | undefined;
+    if (msg === "checked_in") {
+      flash = { kind: "success", message: "Volunteer checked in and verified hours updated." };
+    } else if (msg === "no_show") {
+      flash = { kind: "info", message: "Volunteer marked as no-show." };
+    } else if (msg === "confirmed") {
+      flash = { kind: "info", message: "Attendance reset to confirmed." };
+    }
+
+    return c.html(
+      <CoordinatorCheckInPage event={event} csrfToken={sessionOrRes.csrf} flash={flash} />,
+    );
+  });
+
+  app.post("/coordinator/signups/:id/attendance", async (c) => {
+    const authRes = await requireCoordinatorPost(c);
+    if (authRes instanceof Response) {
+      return authRes;
+    }
+    const { session, body } = authRes;
+    const signupId = Number(c.req.param("id"));
+    const rawStatus = bodyStr(body, "status");
+
+    try {
+      const status = parseAttendanceStatus(rawStatus);
+      const result = recordAttendance(db, { signupId, status });
+      return c.redirect(`/coordinator/events/${result.eventId}/checkin?msg=${result.status}`, 303);
+    } catch (err) {
+      if (err instanceof RosterError) {
+        const eventId = getEventIdForSignup(db, signupId);
+        if (!eventId) {
+          return c.html(<NotFoundPage />, 404);
+        }
+        const event = getEventCheckInDesk(db, eventId);
+        if (!event) {
+          return c.html(<NotFoundPage />, 404);
+        }
+        return c.html(
+          <CoordinatorCheckInPage
+            event={event}
+            csrfToken={session.csrf}
+            flash={{ kind: "error", message: err.message }}
+          />,
+          err.httpStatus,
+        );
+      }
+      throw err;
+    }
+  });
+
+  app.get("/coordinator/hours", (c) => {
+    const sessionOrRes = requireCoordinator(c);
+    if (sessionOrRes instanceof Response) {
+      return sessionOrRes;
+    }
+    const q = c.req.query("q") ?? "";
+    const rawEvent = c.req.query("event") ?? "";
+    const parsedEventId = rawEvent && /^\d+$/.test(rawEvent) ? Number(rawEvent) : undefined;
+    const filter = { q, eventId: parsedEventId };
+    const overview = getVerifiedHoursLog(db, filter);
+
+    return c.html(
+      <CoordinatorHoursLogPage overview={overview} filter={filter} csrfToken={sessionOrRes.csrf} />,
+    );
   });
 
   app.notFound((c) => {

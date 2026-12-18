@@ -18,6 +18,10 @@ Community and NGO volunteer event and shift coordination web system built with *
 |---|---|
 | ![Coordinator dashboard on desktop](docs/coordinator-desktop.png) | ![Manage event and shifts on mobile](docs/coordinator-event-mobile.png) |
 
+| Desktop — Attendance Check-In Desk (1280 px) | Desktop — Verified Volunteer Hours Log (1280 px) |
+|---|---|
+| ![Attendance check-in desk on desktop](docs/checkin-desk-desktop.png) | ![Verified volunteer hours log on desktop](docs/hours-log-desktop.png) |
+
 ![Event detail, shift schedule, and self-service sign-up](docs/event-detail-desktop.png)
 
 ## What is built
@@ -28,16 +32,17 @@ Community and NGO volunteer event and shift coordination web system built with *
 - **Coordinator Sign-In & Event/Shift CRUD (`/coordinator/*`)**:
   - **Authentication & CSRF**: Password verification using `scrypt` (`RELAWAN_ADMIN_PASSWORD_HASH`, generated via `bun src/cli.ts hash-password`) with constant-time comparison, HMAC-SHA256 signed `HttpOnly` / `SameSite=Lax` session cookies, `Cache-Control: no-store`, same-origin POST checks, and per-session CSRF tokens on every state-changing route.
   - **Event & Shift Management**: Create, edit, and soft-cancel/republish events; add, edit, and delete empty shifts. Updating a shift enforces the capacity floor (cannot drop below confirmed volunteers), rejects schedule changes that would overlap a confirmed volunteer's other shift, and automatically promotes eligible FIFO waitlisted volunteers when capacity is increased.
+  - **Attendance Check-In Desk & Verified Volunteer Hours (`/coordinator/events/:id/checkin`, `/coordinator/hours`)**: Record `confirmed` → `checked_in` / `no_show` transitions (with coordinator undo/reinstatement guarded by capacity, overlap, and uniqueness invariants inside `BEGIN IMMEDIATE` transactions), aggregate strictly `checked_in` hours per volunteer with search & event filters, and surface each volunteer's verified hours badge on `/my-shifts`.
 - **Strict Scheduling Invariants (`BEGIN IMMEDIATE` transactions)**:
   1. **Shift capacity cap**: `confirmed` + `checked_in` never exceed `shifts.capacity` (verified under 12 parallel HTTP requests).
   2. **Non-overlapping shifts**: volunteers cannot hold two active confirmed shifts whose `[start_at, end_at)` windows overlap (adjacent back-to-back shifts are allowed; verified under parallel requests).
   3. **Conflict-aware FIFO waitlist promotion**: cancelling a confirmed shift or increasing shift capacity automatically promotes the oldest waitlisted volunteer who does not have an overlapping confirmed shift, skipping conflicting candidates.
+  4. **Verified volunteer hours**: only coordinator-verified `checked_in` signups count toward volunteer hours totals; `confirmed`, `waitlisted`, `cancelled`, and `no_show` records are excluded.
 - **SQLite Schema & Security**: WAL mode, foreign keys, `CHECK (capacity > 0)`, `CHECK (end_at > start_at)`, partial unique index `uq_signups_active_volunteer_shift`, strict CSP (`default-src 'self'; style-src 'self'`), same-origin POST checks, and automatic JSX HTML escaping.
 - **Healthcheck & CLI**: `GET /healthz` JSON endpoint, `--seed`, `--db`, `--host`, `--port`, `RELAWAN_*` env fallbacks, `hash-password`, and a built-in `healthcheck` CLI subcommand.
 
 ## Planned Increments
 
-- **I25-4**: Attendance check-in desk (`confirmed` -> `checked_in` / `no_show`) and verified volunteer hours log.
 - **I25-5**: EN / Bahasa Melayu (EN/BM) bilingual UI and CSV exports (rosters and verified hours with formula-injection escaping).
 - **I25-6**: Playwright + axe e2e CI job and hardened non-root multi-stage Dockerfile.
 
