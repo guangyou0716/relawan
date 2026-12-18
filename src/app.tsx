@@ -1,5 +1,29 @@
 import type { Database } from "bun:sqlite";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
+import {
+  type CoordinatorAuthOptions,
+  type CoordinatorSession,
+  SESSION_COOKIE_NAME,
+  buildClearSessionCookie,
+  buildSessionSetCookie,
+  createSessionCookieValue,
+  parseCookieHeader,
+  resolveCoordinatorAuth,
+  verifyCoordinatorPassword,
+  verifyCsrfToken,
+  verifySessionCookieValue,
+} from "./auth/coordinator.ts";
+import {
+  createEvent,
+  createShift,
+  deleteShift,
+  getCoordinatorEventById,
+  getCoordinatorShiftById,
+  listCoordinatorEvents,
+  setEventStatus,
+  updateEvent,
+  updateShift,
+} from "./domain/admin.ts";
 import {
   getBoardSummary,
   getEventDetail,
@@ -13,6 +37,15 @@ import {
   signUpForShift,
 } from "./domain/signups.ts";
 import {
+  CoordinatorDashboardPage,
+  CoordinatorEditShiftPage,
+  CoordinatorEventManagePage,
+  CoordinatorLoginPage,
+  CoordinatorNewEventPage,
+  type EventFormValues,
+  type ShiftFormValues,
+} from "./ui/coordinator.tsx";
+import {
   BoardPage,
   EventDetailPage,
   type FlashBanner,
@@ -20,6 +53,11 @@ import {
   NotFoundPage,
 } from "./ui/pages.tsx";
 import { APP_CSS } from "./ui/styles.ts";
+
+export interface AppOptions {
+  auth?: CoordinatorAuthOptions;
+  env?: Record<string, string | undefined>;
+}
 
 function isSameOriginPost(req: Request): boolean {
   const origin = req.headers.get("origin");
@@ -30,6 +68,14 @@ function isSameOriginPost(req: Request): boolean {
     const reqUrl = new URL(req.url);
     const originUrl = new URL(origin);
     return originUrl.host === reqUrl.host;
+  } catch {
+    return false;
+  }
+}
+
+function isHttpsRequest(req: Request): boolean {
+  try {
+    return new URL(req.url).protocol === "https:";
   } catch {
     return false;
   }
@@ -47,8 +93,45 @@ function getEventSlugForShift(db: Database, shiftId: number): string | null {
   return row?.slug ?? null;
 }
 
-export function createApp(db: Database): Hono {
+function bodyStr(body: Record<string, string | File>, key: string): string {
+  const val = body[key];
+  return typeof val === "string" ? val : "";
+}
+
+export function createApp(db: Database, options: AppOptions = {}): Hono {
   const app = new Hono();
+  const auth = resolveCoordinatorAuth(options.auth, options.env);
+
+  function getSession(c: Context): CoordinatorSession | null {
+    const raw = parseCookieHeader(c.req.header("cookie") ?? null, SESSION_COOKIE_NAME);
+    return verifySessionCookieValue(raw, auth.sessionSecret);
+  }
+
+  function requireCoordinator(c: Context): CoordinatorSession | Response {
+    const session = getSession(c);
+    if (!session) {
+      return c.redirect("/coordinator/login", 303);
+    }
+    return session;
+  }
+
+  async function requireCoordinatorPost(
+    c: Context,
+  ): Promise<{ session: CoordinatorSession; body: Record<string, string | File> } | Response> {
+    if (!isSameOriginPost(c.req.raw)) {
+      return c.text("Forbidden: cross-origin form submission rejected.", 403);
+    }
+    const session = getSession(c);
+    if (!session) {
+      return c.redirect("/coordinator/login", 303);
+    }
+    const body = (await c.req.parseBody()) as Record<string, string | File>;
+    const submittedCsrf = bodyStr(body, "_csrf");
+    if (!verifyCsrfToken(session, submittedCsrf)) {
+      return c.text("Forbidden: invalid or missing CSRF token.", 403);
+    }
+    return { session, body };
+  }
 
   app.use("*", async (c, next) => {
     await next();
@@ -59,6 +142,16 @@ export function createApp(db: Database): Hono {
       "Content-Security-Policy",
       "default-src 'self'; style-src 'self'; img-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
     );
+  });
+
+  app.use("/coordinator/*", async (c, next) => {
+    await next();
+    c.header("Cache-Control", "no-store");
+  });
+
+  app.use("/coordinator", async (c, next) => {
+    await next();
+    c.header("Cache-Control", "no-store");
   });
 
   app.get("/static/app.css", (c) => {
@@ -125,10 +218,10 @@ export function createApp(db: Database): Hono {
       return c.html(<NotFoundPage />, 404);
     }
 
-    const body = await c.req.parseBody();
-    const fullName = typeof body.full_name === "string" ? body.full_name : "";
-    const email = typeof body.email === "string" ? body.email : "";
-    const skills = typeof body.skills === "string" ? body.skills : "";
+    const body = (await c.req.parseBody()) as Record<string, string | File>;
+    const fullName = bodyStr(body, "full_name");
+    const email = bodyStr(body, "email");
+    const skills = bodyStr(body, "skills");
 
     try {
       const result = signUpForShift(db, { shiftId, fullName, email, skills });
@@ -223,8 +316,8 @@ export function createApp(db: Database): Hono {
     }
 
     const signupId = Number(c.req.param("id"));
-    const body = await c.req.parseBody();
-    const rawEmail = typeof body.email === "string" ? body.email.trim() : "";
+    const body = (await c.req.parseBody()) as Record<string, string | File>;
+    const rawEmail = bodyStr(body, "email").trim();
 
     try {
       const result = cancelSignup(db, { signupId, email: rawEmail });
@@ -257,6 +350,360 @@ export function createApp(db: Database): Hono {
             searched={searched}
             volunteer={volunteer}
             signups={signups}
+            flash={{ kind: "error", message: err.message }}
+          />,
+          err.httpStatus,
+        );
+      }
+      throw err;
+    }
+  });
+
+  // --- Coordinator Auth & Event/Shift CRUD ---
+
+  app.get("/coordinator/login", (c) => {
+    if (getSession(c)) {
+      return c.redirect("/coordinator", 303);
+    }
+    const msg = c.req.query("msg");
+    const flash: FlashBanner | undefined =
+      msg === "signed_out" ? { kind: "info", message: "You have been signed out." } : undefined;
+    return c.html(<CoordinatorLoginPage authEnabled={auth.enabled} flash={flash} />);
+  });
+
+  app.post("/coordinator/login", async (c) => {
+    if (!isSameOriginPost(c.req.raw)) {
+      return c.text("Forbidden: cross-origin form submission rejected.", 403);
+    }
+    if (!auth.enabled || !auth.passwordHash) {
+      return c.html(
+        <CoordinatorLoginPage
+          authEnabled={false}
+          flash={{ kind: "error", message: "Coordinator sign-in is not configured." }}
+        />,
+        503,
+      );
+    }
+
+    const body = (await c.req.parseBody()) as Record<string, string | File>;
+    const password = bodyStr(body, "password");
+    if (!verifyCoordinatorPassword(password, auth.passwordHash)) {
+      return c.html(
+        <CoordinatorLoginPage
+          authEnabled={true}
+          flash={{ kind: "error", message: "Invalid coordinator password." }}
+        />,
+        401,
+      );
+    }
+
+    const { value } = createSessionCookieValue(auth.sessionSecret);
+    const secure = auth.cookieSecure || isHttpsRequest(c.req.raw);
+    c.header("Set-Cookie", buildSessionSetCookie(value, secure));
+    return c.redirect("/coordinator", 303);
+  });
+
+  app.post("/coordinator/logout", async (c) => {
+    const authRes = await requireCoordinatorPost(c);
+    if (authRes instanceof Response) {
+      return authRes;
+    }
+    const secure = auth.cookieSecure || isHttpsRequest(c.req.raw);
+    c.header("Set-Cookie", buildClearSessionCookie(secure));
+    return c.redirect("/coordinator/login?msg=signed_out", 303);
+  });
+
+  app.get("/coordinator", (c) => {
+    const sessionOrRes = requireCoordinator(c);
+    if (sessionOrRes instanceof Response) {
+      return sessionOrRes;
+    }
+    const events = listCoordinatorEvents(db);
+    return c.html(<CoordinatorDashboardPage events={events} csrfToken={sessionOrRes.csrf} />);
+  });
+
+  app.get("/coordinator/events/new", (c) => {
+    const sessionOrRes = requireCoordinator(c);
+    if (sessionOrRes instanceof Response) {
+      return sessionOrRes;
+    }
+    return c.html(<CoordinatorNewEventPage csrfToken={sessionOrRes.csrf} />);
+  });
+
+  app.post("/coordinator/events", async (c) => {
+    const authRes = await requireCoordinatorPost(c);
+    if (authRes instanceof Response) {
+      return authRes;
+    }
+    const { session, body } = authRes;
+    const values: EventFormValues = {
+      title: bodyStr(body, "title"),
+      slug: bodyStr(body, "slug"),
+      organiser: bodyStr(body, "organiser"),
+      location: bodyStr(body, "location"),
+      summary: bodyStr(body, "summary"),
+    };
+
+    try {
+      const created = createEvent(db, values);
+      return c.redirect(`/coordinator/events/${created.id}?msg=event_created`, 303);
+    } catch (err) {
+      if (err instanceof RosterError) {
+        return c.html(
+          <CoordinatorNewEventPage
+            csrfToken={session.csrf}
+            values={values}
+            flash={{ kind: "error", message: err.message }}
+          />,
+          err.httpStatus,
+        );
+      }
+      throw err;
+    }
+  });
+
+  app.get("/coordinator/events/:id", (c) => {
+    const sessionOrRes = requireCoordinator(c);
+    if (sessionOrRes instanceof Response) {
+      return sessionOrRes;
+    }
+    const eventId = Number(c.req.param("id"));
+    const event = getCoordinatorEventById(db, eventId);
+    if (!event) {
+      return c.html(<NotFoundPage />, 404);
+    }
+
+    const msg = c.req.query("msg");
+    const promoted = Number(c.req.query("promoted") ?? "0");
+    let flash: FlashBanner | undefined;
+    if (msg === "event_created") {
+      flash = { kind: "success", message: "Event created. You can now add shifts below." };
+    } else if (msg === "event_updated") {
+      flash = { kind: "success", message: "Event details saved." };
+    } else if (msg === "status_updated") {
+      flash = {
+        kind: "info",
+        message:
+          event.status === "published"
+            ? "Event republished and visible on the public board."
+            : "Event marked as cancelled and hidden from new sign-ups.",
+      };
+    } else if (msg === "shift_created") {
+      flash = { kind: "success", message: "Shift added to this event." };
+    } else if (msg === "shift_updated") {
+      flash = {
+        kind: "success",
+        message:
+          promoted > 0
+            ? `Shift updated and ${promoted} waitlisted volunteer${promoted === 1 ? "" : "s"} automatically promoted.`
+            : "Shift updated.",
+      };
+    } else if (msg === "shift_deleted") {
+      flash = { kind: "info", message: "Shift deleted." };
+    }
+
+    return c.html(
+      <CoordinatorEventManagePage event={event} csrfToken={sessionOrRes.csrf} flash={flash} />,
+    );
+  });
+
+  app.post("/coordinator/events/:id/edit", async (c) => {
+    const authRes = await requireCoordinatorPost(c);
+    if (authRes instanceof Response) {
+      return authRes;
+    }
+    const { session, body } = authRes;
+    const eventId = Number(c.req.param("id"));
+    const rawStatus = bodyStr(body, "status");
+    const status = rawStatus === "cancelled" ? "cancelled" : "published";
+    const values: EventFormValues = {
+      title: bodyStr(body, "title"),
+      organiser: bodyStr(body, "organiser"),
+      location: bodyStr(body, "location"),
+      summary: bodyStr(body, "summary"),
+      status,
+    };
+
+    try {
+      updateEvent(db, eventId, {
+        title: values.title,
+        organiser: values.organiser,
+        location: values.location,
+        summary: values.summary,
+        status,
+      });
+      return c.redirect(`/coordinator/events/${eventId}?msg=event_updated`, 303);
+    } catch (err) {
+      if (err instanceof RosterError) {
+        const event = getCoordinatorEventById(db, eventId);
+        if (!event) {
+          return c.html(<NotFoundPage />, 404);
+        }
+        return c.html(
+          <CoordinatorEventManagePage
+            event={event}
+            csrfToken={session.csrf}
+            eventFormValues={values}
+            flash={{ kind: "error", message: err.message }}
+          />,
+          err.httpStatus,
+        );
+      }
+      throw err;
+    }
+  });
+
+  app.post("/coordinator/events/:id/status", async (c) => {
+    const authRes = await requireCoordinatorPost(c);
+    if (authRes instanceof Response) {
+      return authRes;
+    }
+    const eventId = Number(c.req.param("id"));
+    const status = bodyStr(authRes.body, "status") === "cancelled" ? "cancelled" : "published";
+    try {
+      setEventStatus(db, eventId, status);
+      return c.redirect(`/coordinator/events/${eventId}?msg=status_updated`, 303);
+    } catch (err) {
+      if (err instanceof RosterError && err.httpStatus === 404) {
+        return c.html(<NotFoundPage />, 404);
+      }
+      throw err;
+    }
+  });
+
+  app.post("/coordinator/events/:id/shifts", async (c) => {
+    const authRes = await requireCoordinatorPost(c);
+    if (authRes instanceof Response) {
+      return authRes;
+    }
+    const { session, body } = authRes;
+    const eventId = Number(c.req.param("id"));
+    const shiftValues: ShiftFormValues = {
+      roleName: bodyStr(body, "role_name"),
+      date: bodyStr(body, "date"),
+      startTime: bodyStr(body, "start_time"),
+      endTime: bodyStr(body, "end_time"),
+      capacity: bodyStr(body, "capacity"),
+      notes: bodyStr(body, "notes"),
+    };
+
+    try {
+      createShift(db, eventId, {
+        roleName: shiftValues.roleName,
+        date: shiftValues.date,
+        startTime: shiftValues.startTime,
+        endTime: shiftValues.endTime,
+        capacity: Number(shiftValues.capacity.trim()),
+        notes: shiftValues.notes,
+      });
+      return c.redirect(`/coordinator/events/${eventId}?msg=shift_created`, 303);
+    } catch (err) {
+      if (err instanceof RosterError) {
+        const event = getCoordinatorEventById(db, eventId);
+        if (!event) {
+          return c.html(<NotFoundPage />, 404);
+        }
+        return c.html(
+          <CoordinatorEventManagePage
+            event={event}
+            csrfToken={session.csrf}
+            shiftFormValues={shiftValues}
+            flash={{ kind: "error", message: err.message }}
+          />,
+          err.httpStatus,
+        );
+      }
+      throw err;
+    }
+  });
+
+  app.get("/coordinator/shifts/:id/edit", (c) => {
+    const sessionOrRes = requireCoordinator(c);
+    if (sessionOrRes instanceof Response) {
+      return sessionOrRes;
+    }
+    const shiftId = Number(c.req.param("id"));
+    const detail = getCoordinatorShiftById(db, shiftId);
+    if (!detail) {
+      return c.html(<NotFoundPage />, 404);
+    }
+    return c.html(<CoordinatorEditShiftPage detail={detail} csrfToken={sessionOrRes.csrf} />);
+  });
+
+  app.post("/coordinator/shifts/:id/edit", async (c) => {
+    const authRes = await requireCoordinatorPost(c);
+    if (authRes instanceof Response) {
+      return authRes;
+    }
+    const { session, body } = authRes;
+    const shiftId = Number(c.req.param("id"));
+    const values: ShiftFormValues = {
+      roleName: bodyStr(body, "role_name"),
+      date: bodyStr(body, "date"),
+      startTime: bodyStr(body, "start_time"),
+      endTime: bodyStr(body, "end_time"),
+      capacity: bodyStr(body, "capacity"),
+      notes: bodyStr(body, "notes"),
+    };
+
+    try {
+      const result = updateShift(db, shiftId, {
+        roleName: values.roleName,
+        date: values.date,
+        startTime: values.startTime,
+        endTime: values.endTime,
+        capacity: Number(values.capacity.trim()),
+        notes: values.notes,
+      });
+      const params = new URLSearchParams({ msg: "shift_updated" });
+      if (result.promoted.length > 0) {
+        params.set("promoted", String(result.promoted.length));
+      }
+      return c.redirect(`/coordinator/events/${result.eventId}?${params.toString()}`, 303);
+    } catch (err) {
+      if (err instanceof RosterError) {
+        const detail = getCoordinatorShiftById(db, shiftId);
+        if (!detail) {
+          return c.html(<NotFoundPage />, 404);
+        }
+        return c.html(
+          <CoordinatorEditShiftPage
+            detail={detail}
+            csrfToken={session.csrf}
+            values={values}
+            flash={{ kind: "error", message: err.message }}
+          />,
+          err.httpStatus,
+        );
+      }
+      throw err;
+    }
+  });
+
+  app.post("/coordinator/shifts/:id/delete", async (c) => {
+    const authRes = await requireCoordinatorPost(c);
+    if (authRes instanceof Response) {
+      return authRes;
+    }
+    const { session } = authRes;
+    const shiftId = Number(c.req.param("id"));
+    try {
+      const result = deleteShift(db, shiftId);
+      return c.redirect(`/coordinator/events/${result.eventId}?msg=shift_deleted`, 303);
+    } catch (err) {
+      if (err instanceof RosterError) {
+        const detail = getCoordinatorShiftById(db, shiftId);
+        if (!detail) {
+          return c.html(<NotFoundPage />, 404);
+        }
+        const event = getCoordinatorEventById(db, detail.event.id);
+        if (!event) {
+          return c.html(<NotFoundPage />, 404);
+        }
+        return c.html(
+          <CoordinatorEventManagePage
+            event={event}
+            csrfToken={session.csrf}
             flash={{ kind: "error", message: err.message }}
           />,
           err.httpStatus,

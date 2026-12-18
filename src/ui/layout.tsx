@@ -2,7 +2,7 @@ import type { Child } from "hono/jsx";
 
 interface LayoutProps {
   title: string;
-  activeNav?: "board" | "my-shifts";
+  activeNav?: "board" | "my-shifts" | "coordinator";
   children: Child;
 }
 
@@ -43,6 +43,13 @@ export function Layout({ title, activeNav, children }: LayoutProps) {
                 aria-current={activeNav === "my-shifts" ? "page" : undefined}
               >
                 My shifts
+              </a>
+              <a
+                class="nav-link"
+                href="/coordinator"
+                aria-current={activeNav === "coordinator" ? "page" : undefined}
+              >
+                Coordinator
               </a>
             </nav>
           </div>
