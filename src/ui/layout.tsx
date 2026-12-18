@@ -2,10 +2,11 @@ import type { Child } from "hono/jsx";
 
 interface LayoutProps {
   title: string;
+  activeNav?: "board" | "my-shifts";
   children: Child;
 }
 
-export function Layout({ title, children }: LayoutProps) {
+export function Layout({ title, activeNav, children }: LayoutProps) {
   return (
     <html lang="en">
       <head>
@@ -29,8 +30,19 @@ export function Layout({ title, children }: LayoutProps) {
               </span>
             </a>
             <nav class="site-nav" aria-label="Primary">
-              <a class="nav-link" href="/">
+              <a
+                class="nav-link"
+                href="/"
+                aria-current={activeNav === "board" ? "page" : undefined}
+              >
                 Open shifts
+              </a>
+              <a
+                class="nav-link"
+                href="/my-shifts"
+                aria-current={activeNav === "my-shifts" ? "page" : undefined}
+              >
+                My shifts
               </a>
             </nav>
           </div>
