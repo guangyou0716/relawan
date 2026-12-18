@@ -14,7 +14,7 @@
     "check": "bun run lint && bun run typecheck && bun test"
   },
   "dependencies": {
-    "hono": "^4.7.0"
+    "hono": "^5.0.3"
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",
